@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 import httpx
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -69,7 +70,7 @@ def create_app(settings: APISettings | None = None, validate_settings: bool = Tr
             CORSMiddleware,
             allow_origins=list(settings.allowed_origins),
             allow_credentials=True,
-            allow_methods=["GET", "POST"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["Authorization", "Content-Type"],
         )
 
@@ -151,7 +152,7 @@ def create_app(settings: APISettings | None = None, validate_settings: bool = Tr
         entries = memory_store.recall(str(user.get("sub", "authenticated-user")), farm_id)
         return [MemoryEntryResponse(**entry.__dict__) for entry in entries]
 
-    @app.delete("/agents/memory", status_code=204)
+    @app.delete("/agents/memory", status_code=204, response_class=Response, response_model=None)
     async def clear_agent_memory(
         farm_id: str = "default",
         user: dict = bearer_dependency,
@@ -215,6 +216,12 @@ def create_app(settings: APISettings | None = None, validate_settings: bool = Tr
             return {"tools": await client.list_tools(settings.mcp_servers[server_index])}
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=502, detail="MCP request failed") from exc
+
+    if os.getenv("FARM_MONITOR_DB") or os.getenv("FARM_MONITOR_DATABASE_URL"):
+        from .farms import build_router
+        from src.infrastructure.satellite.store import MonitorStore
+
+        app.include_router(build_router(MonitorStore.configured(), build_current_user(settings), settings))
 
     return app
 

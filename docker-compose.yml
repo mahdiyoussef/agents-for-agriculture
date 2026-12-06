@@ -3,11 +3,30 @@ services:
     build: .
     env_file:
       - .env
+    environment:
+      FARM_MONITOR_DB: /var/lib/agriculture-rag/farm-monitor.sqlite3
+      FARM_MONITOR_DATABASE_URL: ${FARM_MONITOR_DATABASE_URL:-}
     ports:
       - "8000:8000"
     read_only: true
     volumes:
       - agent-memory:/var/lib/agriculture-rag
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+  satellite-worker:
+    build: .
+    command: ["python", "-m", "src.infrastructure.satellite.worker"]
+    environment:
+      FARM_MONITOR_DB: /var/lib/agriculture-rag/farm-monitor.sqlite3
+      FARM_MONITOR_DATABASE_URL: ${FARM_MONITOR_DATABASE_URL:-}
+    volumes:
+      - agent-memory:/var/lib/agriculture-rag
+    read_only: true
     tmpfs:
       - /tmp
     security_opt:

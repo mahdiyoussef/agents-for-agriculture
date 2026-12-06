@@ -11,6 +11,18 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: monitor-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,6 +33,8 @@ jobs:
       - run: pip install pip-audit
       - run: pip-audit -r requirements.txt
       - run: pytest -q
+        env:
+          FARM_MONITOR_TEST_POSTGRES: postgresql://postgres:monitor-test@localhost:5432/postgres
 
   terraform:
     runs-on: ubuntu-latest
@@ -33,15 +47,17 @@ jobs:
       - run: terraform -chdir=infra/terraform/bootstrap_state init
       - run: terraform -chdir=infra/terraform/bootstrap_state validate
 
-  image:
+  deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, terraform]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: agriculture-rag-production
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
-    outputs:
-      registry: ${{ steps.ecr.outputs.registry }}
-    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Configure AWS credentials
@@ -52,43 +68,26 @@ jobs:
       - name: Login to ECR
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push image
+      - name: Publish release image
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
-          REPOSITORY: agriculture-rag
-        run: docker build -t "$REGISTRY/$REPOSITORY:${GITHUB_SHA}" -t "$REGISTRY/$REPOSITORY:latest" . && docker push "$REGISTRY/$REPOSITORY:${GITHUB_SHA}" && docker push "$REGISTRY/$REPOSITORY:latest"
-
-  deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: image
-    runs-on: ubuntu-latest
-    environment: production
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
-      - name: Deploy through Systems Manager
+        run: |
+          image="$REGISTRY/agriculture-rag:$GITHUB_SHA"
+          if ! aws ecr describe-images --repository-name agriculture-rag --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            docker build -t "$image" .
+            docker push "$image"
+          fi
+          echo "RELEASE_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Deploy API
         env:
           INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
-          IMAGE: ${{ needs.image.outputs.registry }}/agriculture-rag:latest
+          REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
           CONFIG_PARAMETER: ${{ vars.APP_CONFIG_PARAMETER || '/agriculture-rag/production/env' }}
-        run: |
-          aws ssm send-command \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --parameters commands="[
-              \"set -eu\",
-              \"aws ecr get-login-password --region ${{ vars.AWS_REGION || 'us-east-1' }} | docker login --username AWS --password-stdin ${IMAGE%%/*}\",
-              \"aws ssm get-parameter --name '$CONFIG_PARAMETER' --with-decryption --query Parameter.Value --output text > /opt/agriculture-rag/.env\",
-              \"chmod 600 /opt/agriculture-rag/.env\",
-              \"docker pull $IMAGE\",
-              \"docker rm -f agriculture-rag || true\",
-              \"docker volume create agriculture-rag-memory >/dev/null\",
-              \"docker run -d --name agriculture-rag --restart unless-stopped --env-file /opt/agriculture-rag/.env -p 8000:8000 --read-only --tmpfs /tmp --mount type=volume,source=agriculture-rag-memory,target=/var/lib/agriculture-rag --cap-drop ALL --security-opt no-new-privileges $IMAGE\"
-            ]" \
-            --comment "Deploy ${GITHUB_SHA}"
+        run: python scripts/deploy_ssm.py api "$INSTANCE_ID" "$RELEASE_IMAGE" "$REGION" "$CONFIG_PARAMETER"
+      - name: Deploy satellite worker
+        if: vars.FARM_MONITOR_WORKER_INSTANCE_ID != ''
+        env:
+          INSTANCE_ID: ${{ vars.FARM_MONITOR_WORKER_INSTANCE_ID }}
+          REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+          CONFIG_PARAMETER: ${{ vars.FARM_MONITOR_WORKER_CONFIG_PARAMETER || '/agriculture-rag/production/farm-worker-env' }}
+        run: python scripts/deploy_ssm.py worker "$INSTANCE_ID" "$RELEASE_IMAGE" "$REGION" "$CONFIG_PARAMETER"

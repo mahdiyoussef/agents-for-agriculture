@@ -5,13 +5,12 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+  }
 
-    # Configure this backend with -backend-config=backend.hcl.
-    # The state bucket and lock table are created by infra/terraform/bootstrap_state.
-    backend "s3" {
-      encrypt        = true
-      use_lockfile   = true
-    }
+  # Configure this backend with -backend-config=backend.hcl.
+  backend "s3" {
+    encrypt      = true
+    use_lockfile = true
   }
 }
 

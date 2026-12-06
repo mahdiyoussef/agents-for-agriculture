@@ -11,3 +11,7 @@ certificate_arn         = "arn:aws:acm:us-east-1:000000000000:certificate/replac
 github_repository       = "owner/repository"
 bedrock_model_id        = "anthropic.claude-3-haiku-20240307-v1:0"
 app_config_parameter_name = "/agriculture-rag/production/env"
+
+# Enable for PostgreSQL-backed satellite monitoring on a dedicated worker.
+# farm_monitor_enabled = true
+# farm_monitor_db_subnet_ids = ["subnet-private-db-a", "subnet-private-db-b"]

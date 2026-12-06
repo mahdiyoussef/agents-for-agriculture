@@ -1354,3 +1354,32 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
   <br>
   <sub>Optimized for Morocco Water Management</sub>
 </div>
+
+## Satellite farm monitoring pilot
+
+Docker Compose starts the API and satellite worker on a shared volume. Open
+`http://localhost:8000/farm-monitor` after starting the stack. Sign in with the
+configured local API credentials or paste an API bearer token for an OIDC account.
+Add a farm, find coordinates, then draw or upload and save a field boundary.
+The app schedules historical imagery and checks daily for new observations.
+Open a dated RGB, NDVI, or NDMI layer, compare two dates, or ask about the selected
+field in chat. The basemap is optional and uses OpenStreetMap when enabled.
+
+For a non-Compose run, set `FARM_MONITOR_DB` to the same absolute SQLite path
+for both processes and start the worker with
+`python -m src.infrastructure.satellite.worker`. Use a dedicated, backed-up
+local volume and one worker. The public Earth Search and Sentinel-2 asset
+endpoints must be reachable from the worker. To enable image-assisted chat,
+use a Bedrock Converse model that supports PNG inputs. Field measurements and
+evidence cards are also available through the text path. Chat can include
+regional weather on request. Set `FARM_MONITOR_AGRONOMY_RAG=true` on an API
+instance with an existing compatible local RAG index to retrieve scouting
+references for field questions.
+
+Farm monitoring has owner-scoped farms, authenticated imagery, asynchronous
+processing, and in-app scouting alerts based on repeated NDVI declines. Alert
+thresholds and geographic suitability need field validation before a grower rollout.
+SQLite stores pilot observations and imagery by default. Set
+`FARM_MONITOR_DATABASE_URL` on the API and worker to share PostgreSQL between
+hosts. See the [AWS deployment instructions](infra/terraform/README.md#satellite-farm-monitoring)
+and [agronomic pilot criteria](docs/farm-satellite-monitoring-plan.md#evaluation-and-release-criteria).

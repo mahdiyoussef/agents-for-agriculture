@@ -1,7 +1,10 @@
-.PHONY: eval baseline test audit gold api docker-up terraform-fmt terraform-validate
+.PHONY: eval baseline farm-eval test audit gold api docker-up terraform-fmt terraform-validate
 
 eval baseline:
 	python3 eval/run_eval.py --static
+
+farm-eval:
+	python3 -m eval.farm_monitor_eval
 
 gold:
 	python3 src/evaluation_data/build_gold_v1.py

@@ -69,3 +69,57 @@ Create a protected `production` environment with:
 - Variable `APP_CONFIG_PARAMETER`
 
 Require an approval before the deployment job can run.
+
+## Satellite farm monitoring
+
+Set `farm_monitor_enabled = true` and provide two private database subnets in
+different availability zones. Terraform provisions an encrypted, private,
+Multi-AZ PostgreSQL 16 instance, a private SSM-managed worker, and a database
+storage alarm. The API and worker security groups can reach the database on
+port 5432. The worker subnet needs HTTPS egress through NAT for SSM, ECR,
+Earth Search and the public Sentinel-2 assets. Review the Terraform plan and
+estimated AWS costs before provisioning.
+
+1. Use the RDS-managed administrator secret to create a dedicated application
+   login. Give it ownership of a dedicated schema in the `farm_monitor`
+   database and configure its search path to use that schema. Keep the
+   administrator login out of application configuration.
+2. Set `FARM_MONITOR_DATABASE_URL` in the API SecureString and in the worker
+   SecureString. Both processes need access to the same database and schema.
+   Use the RDS endpoint from `farm_monitor_db_endpoint`. The EC2 deployment
+   mounts the official RDS CA bundle as `/etc/rds-ca.pem` and uses
+   `verify-full` by default. Use a URI-encoded password for a PostgreSQL URL.
+   Keep the API's existing environment values in the API parameter. The
+   worker parameter only needs the database URL. If you encrypt the SSM
+   parameter with a customer-managed key, grant the relevant host role
+   decrypt access for that parameter.
+3. For a fresh install, use the GitHub `production` environment to set
+   `FARM_MONITOR_WORKER_INSTANCE_ID` from the Terraform output. Set
+   `FARM_MONITOR_WORKER_CONFIG_PARAMETER` only if the default
+   `/agriculture-rag/production/farm-worker-env` differs from the chosen
+   SSM path. The workflow deploys both processes from the same commit-tagged
+   image and waits for their SSM command results. The existing API instance
+   is selected by `EC2_INSTANCE_ID`.
+4. Open `/farm-monitor` through the existing HTTPS entry point. Verify one
+   field can enqueue a short backfill, complete the job, and open the source
+   imagery before onboarding growers.
+
+For an existing SQLite pilot, stop writes from the old API and worker before
+taking a backup or migrating. Run the following from a network location that
+can reach RDS, with the new database URL and TLS CA in the environment. The
+migration copies the source data and IDs to an empty target in one transaction.
+Jobs interrupted during the source run are queued in the target. Keep the
+SQLite backup until the PostgreSQL-backed API and worker are verified.
+
+```bash
+python -m src.infrastructure.satellite.migrate /path/to/farm-monitor.sqlite3
+```
+
+PostgreSQL stores the queue and compressed raster snapshots together with
+observation evidence. Workers renew their claims while processing and another
+worker can reclaim an expired job after ten minutes. A claim attempt must still
+be current when publishing results. Track RDS storage before increasing the
+field count or backfill limits. S3 raster storage and an external queue remain
+separate scaling work.
+
+[RDS certificate bundles](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html)

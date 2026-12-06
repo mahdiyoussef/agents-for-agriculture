@@ -71,13 +71,13 @@ resource "aws_iam_role_policy" "bedrock" {
       Effect   = "Allow"
       Action   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
       Resource = "arn:aws:bedrock:${var.aws_region}::foundation-model/${var.bedrock_model_id}"
-    }, {
+      }, {
       Effect   = "Allow"
       Action   = ["ssm:GetParameter", "ssm:GetParameters"]
       Resource = "arn:aws:ssm:${var.aws_region}:*:parameter${var.app_config_parameter_name}"
-    }, {
-      Effect   = "Allow"
-      Action   = [
+      }, {
+      Effect = "Allow"
+      Action = [
         "ecr:GetAuthorizationToken",
         "ecr:BatchCheckLayerAvailability",
         "ecr:GetDownloadUrlForLayer",
@@ -86,6 +86,11 @@ resource "aws_iam_role_policy" "bedrock" {
       Resource = "*"
     }]
   })
+}
+
+resource "aws_iam_role_policy_attachment" "ec2_ssm" {
+  role       = aws_iam_role.ec2.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_instance_profile" "ec2" {

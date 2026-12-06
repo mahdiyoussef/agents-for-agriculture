@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Farm Monitor</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="/farm-monitor/style.css">
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script defer src="/farm-monitor/app.js"></script>
+</head>
+<body>
+  <header><h1>Farm Monitor</h1><span>Satellite observations and field chat</span></header>
+  <main>
+    <details id="auth">
+      <summary>Connection</summary>
+      <form id="login"><label>Username <input name="username" required autocomplete="username"></label>
+        <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+        <button>Sign in</button></form>
+      <form id="token"><label>API access token <input name="token" type="password" required autocomplete="off"></label>
+        <button>Connect</button></form>
+    </details>
+    <p id="status" role="status"></p>
+    <div class="workspace">
+      <aside>
+        <h2>Fields</h2>
+        <label>Farm <select id="farm"></select></label>
+        <form id="farm-create"><label>New farm name <input name="name" maxlength="100" required></label><button>Add farm</button></form>
+        <button id="delete-farm" type="button">Delete selected farm</button>
+        <label>Field <select id="field"></select></label>
+        <div class="row"><button id="follow" type="button">Pause following</button><button id="refresh" type="button">Refresh view</button></div>
+        <details>
+          <summary>Add or edit a boundary</summary>
+          <form id="locate" class="row">
+            <label>Latitude <input name="lat" type="number" step="any" min="-80" max="84" required></label>
+            <label>Longitude <input name="lon" type="number" step="any" min="-180" max="180" required></label>
+            <button>Find coordinates</button>
+          </form>
+          <label class="inline"><input id="basemap" type="checkbox"> Show OpenStreetMap (requests tiles for the visible location)</label>
+          <p>Draw a boundary on the map or upload a GeoJSON Polygon or MultiPolygon.</p>
+          <div class="row"><button id="draw" type="button">Draw boundary</button><button id="clear" type="button">Clear draft</button></div>
+          <label>GeoJSON <input id="geojson" type="file" accept=".json,.geojson"></label>
+          <div id="boundary-preview" class="preview-box" hidden></div>
+          <form id="field-create">
+            <label>Field name <input name="name" maxlength="100" required></label>
+            <button>Save and follow</button>
+          </form>
+          <button id="replace-boundary" type="button">Use draft for selected field</button>
+        </details>
+        <details>
+          <summary>Log field activity</summary>
+          <form id="event-create">
+            <label>Activity <select name="event_type">
+              <option value="planting">Planting</option>
+              <option value="irrigation">Irrigation</option>
+              <option value="harvest">Harvest</option>
+              <option value="scouting">Scouting</option>
+              <option value="other">Other</option>
+            </select></label>
+            <label>Date <input name="event_date" type="date" required></label>
+            <label>Notes <input name="notes" maxlength="500" placeholder="Optional scouting or operation notes"></label>
+            <button>Save activity</button>
+          </form>
+          <div id="events"></div>
+        </details>
+        <h2>Scout alerts</h2>
+        <p id="alert-eval" class="meta"></p>
+        <div id="alerts"></div>
+        <details>
+          <summary>Pilot telemetry</summary>
+          <div id="telemetry" class="meta">Select a farm to view processing telemetry.</div>
+        </details>
+      </aside>
+      <section class="observations">
+        <h2>Satellite imagery</h2>
+        <div class="row status-row">
+          <p id="imagery-status" role="status">Select a field to view imagery.</p>
+          <button id="replay-job" type="button" hidden>Retry failed job</button>
+        </div>
+        <div class="row">
+          <label>Observation <select id="after"></select></label>
+          <label>Compare with <select id="before"></select></label>
+          <label>Layer <select id="layer"><option value="rgb">True color</option><option value="ndvi">NDVI</option><option value="ndmi">NDMI</option><option value="change">NDVI change</option></select></label>
+        </div>
+        <div id="map" aria-label="Interactive field map"></div>
+        <p id="legend"></p>
+        <p id="measurement"></p>
+        <div class="row">
+          <h3 id="trend-title">NDVI history</h3>
+          <label class="chart-metric">Trend metric <select id="chart-metric"><option value="ndvi">NDVI</option><option value="ndmi">NDMI</option></select></label>
+        </div>
+        <canvas id="trend" width="720" height="170" aria-label="Click a point to open that observation"></canvas>
+        <button id="more" type="button" hidden>Load older observations</button>
+      </section>
+      <section class="chat">
+        <h2>Field chat</h2>
+        <div class="row"><label>From <input id="start" type="date"></label><label>Through <input id="end" type="date"></label></div>
+        <label class="inline"><input id="weather-context" type="checkbox"> Include regional weather (shares rounded coordinates with Open-Meteo)</label>
+        <div id="messages" role="log" aria-live="polite"></div>
+        <form id="chat"><label>Ask about the selected field <textarea name="question" maxlength="4000" required placeholder="What changed in the last 4 weeks?"></textarea></label><button>Ask</button></form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
