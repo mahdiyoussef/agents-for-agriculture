@@ -95,3 +95,24 @@ def test_web_search_parser_is_bounded(monkeypatch):
     monkeypatch.setattr("src.api.web_search.httpx.AsyncClient", lambda **kwargs: Client())
     result = asyncio.run(WebSearchAgent("https://search.example").search("water", limit=1))
     assert result == [{"title": "One", "url": "https://one.example"}]
+
+
+@pytest.mark.parametrize("adapter_name", ["BedrockFieldChatAdapter", "DeterministicFieldChatAdapter"])
+@pytest.mark.parametrize("narrative", ["", "short response", " ".join(str(i) for i in range(25)), "a  b\n c "])
+def test_field_chat_stream_preserves_text_and_event_order(adapter_name, narrative):
+    from src.api import providers
+
+    adapter_type = getattr(providers, adapter_name)
+    adapter = adapter_type(None) if adapter_name == "BedrockFieldChatAdapter" else adapter_type()
+    traces = [{"tool": "summary"}, {"tool": "series"}]
+    evidence = {"field": "field-1"}
+    events = list(adapter.stream_response(narrative, tool_traces=traces, metadata=evidence))
+
+    assert [(event.event, event.data) for event in events[:2]] == [("tool", trace) for trace in traces]
+    assert events[-1].event == "evidence"
+    assert events[-1].data == evidence
+    deltas = events[2:-1]
+    assert all(event.event == "delta" for event in deltas)
+    assert "".join(event.data["text"] for event in deltas) == narrative
+    assert len(deltas) == (len(narrative.split(" ")) + 11) // 12
+    assert all(event.event == "delta" for event in adapter.stream_response(narrative))

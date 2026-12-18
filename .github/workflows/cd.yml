@@ -1,0 +1,56 @@
+name: CD (disabled)
+
+# Manual dispatch only: pushes and successful CI runs never start a deployment.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    # Keep the whole CD path disabled, including its reusable CI validation.
+    if: ${{ false && github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/ci-cd.yml
+
+  deploy:
+    # Intentionally disabled. Change false to true only when deployment is ready.
+    if: ${{ false && github.ref == 'refs/heads/main' }}
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    concurrency:
+      group: agriculture-rag-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Audit full runtime dependencies before release
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit -r requirements.txt
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Login to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Publish and deploy release
+        env:
+          ENABLE_AWS_DEPLOY: "true"
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          RELEASE_SHA: ${{ github.sha }}
+          EC2_INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+          APP_CONFIG_PARAMETER: ${{ vars.APP_CONFIG_PARAMETER || '/agriculture-rag/production/env' }}
+          FARM_MONITOR_WORKER_INSTANCE_ID: ${{ vars.FARM_MONITOR_WORKER_INSTANCE_ID }}
+          FARM_MONITOR_WORKER_CONFIG_PARAMETER: ${{ vars.FARM_MONITOR_WORKER_CONFIG_PARAMETER || '/agriculture-rag/production/farm-worker-env' }}
+        run: bash scripts/cd.sh

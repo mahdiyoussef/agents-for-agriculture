@@ -179,23 +179,26 @@ def main():
     ap.add_argument("--gate", type=str, default=None,
                     help="baseline JSON to compare against; exits 1 on regression > tol")
     ap.add_argument("--tol", type=float, default=0.02)
+    ap.add_argument("--output-dir", type=pathlib.Path, default=REPORTS,
+                    help="directory for generated reports (default: eval/reports)")
     args = ap.parse_args()
-    REPORTS.mkdir(parents=True, exist_ok=True)
+    reports = args.output_dir
+    reports.mkdir(parents=True, exist_ok=True)
 
     if args.static:
         obj = cmd_static()
-        (REPORTS / "baseline.json").write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
-        (REPORTS / "baseline.md").write_text(to_markdown(obj), encoding="utf-8")
+        (reports / "baseline.json").write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        (reports / "baseline.md").write_text(to_markdown(obj), encoding="utf-8")
         print(json.dumps(obj, ensure_ascii=False, indent=2)[:2000])
-        print(f"\nwrote {REPORTS/'baseline.json'}")
+        print(f"\nwrote {reports/'baseline.json'}")
         return
 
     if args.run:
         out = score_run(pathlib.Path(args.run), args.split)
         obj = {"kind": out["report"]["kind"], "report": out["report"]}
-        (REPORTS / "report.json").write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
-        (REPORTS / "report.md").write_text(to_markdown(obj), encoding="utf-8")
-        (REPORTS / "per_item.json").write_text(json.dumps(out["per_item"], ensure_ascii=False, indent=2), encoding="utf-8")
+        (reports / "report.json").write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        (reports / "report.md").write_text(to_markdown(obj), encoding="utf-8")
+        (reports / "per_item.json").write_text(json.dumps(out["per_item"], ensure_ascii=False, indent=2), encoding="utf-8")
         print(to_markdown(obj))
         if args.gate:
             base = json.loads(pathlib.Path(args.gate).read_text(encoding="utf-8"))

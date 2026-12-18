@@ -170,7 +170,29 @@ class BedrockProvider:
         return Generation("", self.model_id, "bedrock"), traces
 
 
-class BedrockFieldChatAdapter:
+class _FieldChatStreaming:
+    """Shared event ordering and narrative chunking for field-chat adapters."""
+
+    def stream_response(
+        self,
+        narrative: str,
+        *,
+        tool_traces: list[dict[str, Any]] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Iterator[ChatEvent]:
+        for trace in tool_traces or ():
+            yield ChatEvent("tool", trace)
+        words = narrative.split(" ")
+        for idx in range(0, len(words), 12):
+            chunk = " ".join(words[idx:idx + 12])
+            if idx + 12 < len(words):
+                chunk += " "
+            yield ChatEvent("delta", {"text": chunk})
+        if metadata:
+            yield ChatEvent("evidence", metadata)
+
+
+class BedrockFieldChatAdapter(_FieldChatStreaming):
     """Field-chat adapter using Bedrock Converse for tool calls, images, and streaming."""
 
     def __init__(self, provider: BedrockProvider):
@@ -191,26 +213,8 @@ class BedrockFieldChatAdapter:
         )
         return generation
 
-    def stream_response(
-        self,
-        narrative: str,
-        *,
-        tool_traces: list[dict[str, Any]] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Iterator[ChatEvent]:
-        for trace in tool_traces or ():
-            yield ChatEvent("tool", trace)
-        words = narrative.split(" ")
-        for idx in range(0, len(words), 12):
-            chunk = " ".join(words[idx:idx + 12])
-            if idx + 12 < len(words):
-                chunk += " "
-            yield ChatEvent("delta", {"text": chunk})
-        if metadata:
-            yield ChatEvent("evidence", metadata)
 
-
-class DeterministicFieldChatAdapter:
+class DeterministicFieldChatAdapter(_FieldChatStreaming):
     """Text-path field-chat adapter backed purely by verified tool measurements."""
 
     def generate_with_tools(
@@ -225,24 +229,6 @@ class DeterministicFieldChatAdapter:
     ) -> Generation:
         summary = tool_executor("get_field_summary", {})
         return Generation(str(summary.get("summary_text", "")), "deterministic-field-chat", "local")
-
-    def stream_response(
-        self,
-        narrative: str,
-        *,
-        tool_traces: list[dict[str, Any]] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Iterator[ChatEvent]:
-        for trace in tool_traces or ():
-            yield ChatEvent("tool", trace)
-        words = narrative.split(" ")
-        for idx in range(0, len(words), 12):
-            chunk = " ".join(words[idx:idx + 12])
-            if idx + 12 < len(words):
-                chunk += " "
-            yield ChatEvent("delta", {"text": chunk})
-        if metadata:
-            yield ChatEvent("evidence", metadata)
 
 
 class LocalProvider:

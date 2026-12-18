@@ -61,6 +61,11 @@ while remaining local to the private EC2 host.
 
 ## GitHub environment
 
+Deployment is currently disabled. The separate manual CD workflow has literal
+`false` job conditions; CI never deploys on push. When ready, follow the activation
+steps in the [CI/CD guide](../../docs/ci.md). Full CI validation and the runtime
+dependency audit must pass before release.
+
 Create a protected `production` environment with:
 
 - Secret `AWS_DEPLOY_ROLE_ARN`: output `github_deploy_role_arn`

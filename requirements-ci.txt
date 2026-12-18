@@ -1,0 +1,17 @@
+# Regression/API/geospatial checks without downloading LLM weights or GPU runtimes.
+# Optional model adapters use the repository's existing dependency-free fallbacks.
+pytest>=8.3,<10
+pytest-asyncio>=0.24,<2
+fastapi>=0.115,<1
+httpx>=0.27,<1
+PyJWT>=2.10,<3
+boto3>=1.34,<2
+python-dotenv>=1,<2
+requests>=2.32,<3
+numpy>=1.26,<3
+scipy>=1.11,<2
+networkx>=3.2,<4
+pillow>=10,<14
+rasterio>=1.4,<2
+shapely>=2,<3
+psycopg[binary]>=3.2,<4

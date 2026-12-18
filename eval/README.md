@@ -5,6 +5,7 @@
 ```bash
 make eval          # static baseline (always works, no deps)
 python eval/run_eval.py --static
+python eval/run_eval.py --static --output-dir .ci-reports/static-eval
 python eval/run_eval.py --run eval/sample_run.json --split dev
 python eval/run_eval.py --run run.json --split dev --gate eval/reports/baseline.json
 ```

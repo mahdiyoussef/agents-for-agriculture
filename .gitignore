@@ -14,6 +14,7 @@ htmlcov/
 
 # Local environments and secrets
 .venv/
+.venv-ci/
 venv/
 env/
 .env
@@ -29,3 +30,7 @@ dist/
 .vscode/
 .idea/
 .DS_Store
+
+# Local CI reports and Terraform provider caches
+.ci-reports/
+**/.terraform/

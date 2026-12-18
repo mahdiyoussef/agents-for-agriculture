@@ -1,9 +1,10 @@
-name: CI/CD
+name: CI
 
 on:
   pull_request:
   push:
-    branches: [main]
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -11,6 +12,11 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EMBEDDING_DEVICE: cpu
+      AWS_EC2_METADATA_DISABLED: "true"
+      FARM_MONITOR_TEST_POSTGRES: postgresql://postgres:monitor-test@localhost:5432/postgres
     services:
       postgres:
         image: postgres:16
@@ -28,66 +34,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
-      - run: python -m compileall -q src
-      - run: pip install pip-audit
-      - run: pip-audit -r requirements.txt
-      - run: pytest -q
-        env:
-          FARM_MONITOR_TEST_POSTGRES: postgresql://postgres:monitor-test@localhost:5432/postgres
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - name: Install regression dependencies
+        run: python -m pip install -r requirements-ci.txt
+      - name: Check PostgreSQL integration is available
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["FARM_MONITOR_TEST_POSTGRES"]) as connection:
+              assert connection.execute("SELECT 1").fetchone() == (1,)
+          PY
+      - name: Run regression checks and offline evaluations
+        run: bash scripts/ci.sh
+      - name: Upload test and evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-reports
+          path: .ci-reports/
+          include-hidden-files: true
+          if-no-files-found: warn
+      - name: Audit regression dependencies
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit -r requirements-ci.txt
 
   terraform:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
-      - run: terraform -chdir=infra/terraform fmt -check -recursive
-      - run: terraform -chdir=infra/terraform init -backend=false
-      - run: terraform -chdir=infra/terraform validate
-      - run: terraform -chdir=infra/terraform/bootstrap_state init
-      - run: terraform -chdir=infra/terraform/bootstrap_state validate
-
-  deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, terraform]
-    runs-on: ubuntu-latest
-    environment: production
-    concurrency:
-      group: agriculture-rag-production
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
-      - name: Login to ECR
-        id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Publish release image
-        env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-        run: |
-          image="$REGISTRY/agriculture-rag:$GITHUB_SHA"
-          if ! aws ecr describe-images --repository-name agriculture-rag --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
-            docker build -t "$image" .
-            docker push "$image"
-          fi
-          echo "RELEASE_IMAGE=$image" >> "$GITHUB_ENV"
-      - name: Deploy API
-        env:
-          INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
-          REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-          CONFIG_PARAMETER: ${{ vars.APP_CONFIG_PARAMETER || '/agriculture-rag/production/env' }}
-        run: python scripts/deploy_ssm.py api "$INSTANCE_ID" "$RELEASE_IMAGE" "$REGION" "$CONFIG_PARAMETER"
-      - name: Deploy satellite worker
-        if: vars.FARM_MONITOR_WORKER_INSTANCE_ID != ''
-        env:
-          INSTANCE_ID: ${{ vars.FARM_MONITOR_WORKER_INSTANCE_ID }}
-          REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-          CONFIG_PARAMETER: ${{ vars.FARM_MONITOR_WORKER_CONFIG_PARAMETER || '/agriculture-rag/production/farm-worker-env' }}
-        run: python scripts/deploy_ssm.py worker "$INSTANCE_ID" "$RELEASE_IMAGE" "$REGION" "$CONFIG_PARAMETER"
+          terraform_version: "1.10.5"
+      - run: terraform -chdir=infra/terraform fmt -check -recursive
+      - run: terraform -chdir=infra/terraform init -backend=false -input=false
+      - run: terraform -chdir=infra/terraform validate
+      - run: terraform -chdir=infra/terraform/bootstrap_state init -backend=false -input=false
+      - run: terraform -chdir=infra/terraform/bootstrap_state validate
