@@ -1,0 +1,15 @@
+# Optional local knowledge indexing / legacy Ollama pipeline.
+-r runtime.in
+langchain>=0.3.27,<0.4
+langchain-community>=0.3.27,<0.4
+sentence-transformers>=3,<6
+torch>=2.6,<3
+chromadb>=1,<2
+pypdf>=6,<7
+pdfplumber>=0.11,<1
+rank-bm25>=0.2.2,<0.3
+scikit-learn>=1.5,<2
+spacy>=3.8,<4
+scipy>=1.11,<2
+tqdm>=4.66,<5
+tenacity>=8,<10

@@ -23,13 +23,13 @@ except ImportError:
 
 # ========== PATHS ==========
 BASE_DIR = Path(__file__).parent.parent.parent
-DOCUMENTS_DIR = BASE_DIR / "documents"
-DATA_DIR = BASE_DIR / "data"
+DOCUMENTS_DIR = Path(os.getenv("RAG_DOCUMENTS_DIR", BASE_DIR / "documents")).resolve()
+DATA_DIR = Path(os.getenv("RAG_DATA_DIR", BASE_DIR / "data")).resolve()
 VECTOR_STORE_DIR = DATA_DIR / "vector_store"
 KNOWLEDGE_GRAPH_DIR = DATA_DIR / "knowledge_graph"
 CHUNKS_DIR = DATA_DIR / "processed_chunks"
 METADATA_DIR = DATA_DIR / "metadata"
-LOGS_DIR = BASE_DIR / "logs"
+LOGS_DIR = Path(os.getenv("RAG_LOG_DIR", BASE_DIR / "logs")).resolve()
 
 # Create directories if they don't exist
 for dir_path in [VECTOR_STORE_DIR, KNOWLEDGE_GRAPH_DIR, CHUNKS_DIR, METADATA_DIR, LOGS_DIR]:

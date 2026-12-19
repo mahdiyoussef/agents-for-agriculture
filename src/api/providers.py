@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Protocol, runtime_checkable
 
 
-@dataclass
-class Generation:
-    """Provider-independent generated answer."""
-
-    answer: str
-    model: str
-    provider: str
+from src.core.entities.evidence import Generation
+from src.utils.tracing import span
 
 
 @dataclass(frozen=True)
@@ -85,6 +80,10 @@ class BedrockProvider:
             config=Config(read_timeout=timeout, retries={"max_attempts": 2}),
         )
 
+    def close(self):
+        """Release persistent SDK transport connections on application shutdown."""
+        self.client.close()
+
     def _base_kwargs(self, system_prompt: str = "") -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "modelId": self.model_id,
@@ -107,7 +106,7 @@ class BedrockProvider:
         kwargs["messages"] = [{"role": "user", "content": content}]
         response = self.client.converse(**kwargs)
         text = "".join(item.get("text", "") for item in response["output"]["message"]["content"])
-        return Generation(text, self.model_id, "bedrock")
+        return Generation(text, self.model_id, "bedrock", usage=response.get("usage", {}))
 
     def converse_with_tools(
         self,
@@ -138,17 +137,23 @@ class BedrockProvider:
         traces: list[dict[str, Any]] = []
         allowed = {spec.name for spec in tools}
 
+        usage: dict[str, int] = {}
         for _ in range(max_rounds):
             kwargs = self._base_kwargs(system_prompt)
             kwargs["messages"] = messages
             kwargs["toolConfig"] = tool_config
-            response = self.client.converse(**kwargs)
+            with span("generate") as stage:
+                response = self.client.converse(**kwargs)
+                for key, value in response.get("usage", {}).items():
+                    if type(value) is int and value >= 0:
+                        stage.set(key, value)
+                        usage[key] = usage.get(key, 0) + value
             assistant_message = response["output"]["message"]
             messages.append(assistant_message)
             tool_uses = [block["toolUse"] for block in assistant_message.get("content", []) if "toolUse" in block]
             if not tool_uses or response.get("stopReason") != "tool_use":
                 text = "".join(block.get("text", "") for block in assistant_message.get("content", []))
-                return Generation(text, self.model_id, "bedrock"), traces
+                return Generation(text, self.model_id, "bedrock", usage=usage), traces
 
             tool_results = []
             for use in tool_uses:
@@ -157,7 +162,8 @@ class BedrockProvider:
                 if name not in allowed:
                     output = {"error": f"Tool '{name}' is not permitted"}
                 else:
-                    output = tool_executor(name, tool_input)
+                    with span("model.tool"):
+                        output = tool_executor(name, tool_input)
                 traces.append({"tool": name, "input": tool_input})
                 tool_results.append({
                     "toolResult": {
@@ -167,7 +173,7 @@ class BedrockProvider:
                 })
             messages.append({"role": "user", "content": tool_results})
 
-        return Generation("", self.model_id, "bedrock"), traces
+        return Generation("", self.model_id, "bedrock", usage=usage), traces
 
 
 class _FieldChatStreaming:
@@ -237,7 +243,21 @@ class LocalProvider:
     def __init__(self, rag_system: Any):
         self.rag_system = rag_system
 
-    def generate(self, prompt: str, system_prompt: str = "") -> Generation:
-        result = self.rag_system.query(prompt)
+    def close(self):
+        """Flush and release the shared legacy embedding model when supported."""
+        embedder = getattr(self.rag_system, "embedding_generator", None)
+        finalize = getattr(embedder, "finalize", None)
+        if callable(finalize):
+            finalize()
+
+    def generate(self, prompt: str, system_prompt: str = "", *, top_k: int | None = None,
+                 use_memory: bool | None = None) -> Generation:
+        kwargs = {}
+        if top_k is not None:
+            kwargs["top_k"] = top_k
+        if use_memory is not None:
+            kwargs["use_memory"] = use_memory
+        result = self.rag_system.query(prompt, **kwargs)
         answer = result.get("answer", str(result)) if isinstance(result, dict) else str(result)
-        return Generation(answer, "configured-local", "local")
+        sources = [source for source in result.get("sources", []) if isinstance(source, str)] if isinstance(result, dict) else []
+        return Generation(answer, "configured-local", "local", sources=list(dict.fromkeys(sources)))

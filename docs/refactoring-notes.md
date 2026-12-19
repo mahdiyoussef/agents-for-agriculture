@@ -13,6 +13,7 @@ call site alone does not establish that a public function is safe to remove.
 | `src.adapters.cli.ingest.ingest_documents`, `main` | Re-export the identical implementations from `src.ingest`. Keep both import paths and direct script execution. |
 | `src.adapters.cli.reingest.clear_existing_data`, `run_semantic_ingestion`, `main` | Re-export the identical implementations from `src.reingest`. Keep the confirmation workflow, script arguments, and exit status. |
 | `BedrockFieldChatAdapter.stream_response`, `DeterministicFieldChatAdapter.stream_response` | Inherit one implementation from the private `_FieldChatStreaming` base. Preserve the method signature, tool event order, 12-word chunks, whitespace, and final evidence event. |
+| Metric handling inside both `create_deepeval_evaluator` factories | Share `src.utils.evaluation_results.measure_metric` for scores, errors and missing references. Retain both public factory entry points and their distinct initialization behavior. |
 
 The five CLI function definitions were AST-identical to the retained functions,
 including their defaults and bodies. The two streaming methods were also

@@ -47,7 +47,7 @@ class DocumentChunk:
 
 
 class DocumentProcessor:
-    """Process PDF documents into chunks for the RAG system."""
+    """Process PDF and Markdown documents into chunks for the RAG system."""
     
     def __init__(self, documents_dir: Path = DOCUMENTS_DIR):
         self.documents_dir = documents_dir
@@ -178,14 +178,19 @@ class DocumentProcessor:
         return list(set(found_topics))
     
     def process_document(self, pdf_path: Path) -> List[DocumentChunk]:
-        """Process a single PDF document into chunks."""
+        """Process one PDF or UTF-8 Markdown source into versioned chunks."""
         source = pdf_path.name
         category = self.get_category_from_path(pdf_path)
         
         logger.info(f"Processing: {source}")
         
         # Extract pages
-        pages = self.extract_text_from_pdf(pdf_path)
+        if pdf_path.suffix.lower() == ".md":
+            pages = [{"page_num": 1, "text": pdf_path.read_text(encoding="utf-8"), "has_table": False}]
+        elif pdf_path.suffix.lower() == ".pdf":
+            pages = self.extract_text_from_pdf(pdf_path)
+        else:
+            raise ValueError("Only PDF and Markdown sources are supported")
         if not pages:
             logger.warning(f"No content extracted from {source}")
             return []
@@ -208,7 +213,8 @@ class DocumentProcessor:
                 if len(chunk_text.strip()) < 50:  # Skip tiny chunks
                     continue
                 
-                chunk_id = self.generate_chunk_id(source, page_num, chunk_index)
+                identity = pdf_path.resolve().relative_to(self.documents_dir.resolve()).as_posix()
+                chunk_id = self.generate_chunk_id(identity, page_num, chunk_index)
                 topics = self.extract_topics(chunk_text)
                 
                 chunk = DocumentChunk(
@@ -236,15 +242,24 @@ class DocumentProcessor:
         return chunks
     
     def process_all_documents(self, save_chunks: bool = True) -> List[DocumentChunk]:
-        """Process all PDF documents in the documents directory."""
+        """Process the complete supported source inventory, reporting exclusions."""
         all_chunks = []
         
-        # Find all PDFs recursively
-        pdf_files = list(self.documents_dir.rglob("*.pdf"))
-        logger.info(f"Found {len(pdf_files)} PDF files")
+        # Canonical inventory includes PDF and Markdown, including uppercase suffixes.
+        pdf_files = sorted(path for path in self.documents_dir.rglob("*")
+                           if path.is_file() and path.suffix.lower() in {".pdf", ".md"})
+        self.processing_report = []
+        logger.info(f"Found {len(pdf_files)} PDF/Markdown files")
         
-        for pdf_path in tqdm(pdf_files, desc="Processing PDFs"):
-            chunks = self.process_document(pdf_path)
+        for pdf_path in tqdm(pdf_files, desc="Processing documents"):
+            try:
+                chunks = self.process_document(pdf_path)
+                status = "indexed" if chunks else "empty_or_failed"
+            except Exception as exc:
+                chunks, status = [], "failed"
+                logger.warning("Source failed to parse: %s", type(exc).__name__)
+            self.processing_report.append({"path": pdf_path.relative_to(self.documents_dir).as_posix(),
+                                           "status": status, "chunks": len(chunks)})
             all_chunks.extend(chunks)
         
         self.processed_chunks = all_chunks

@@ -21,6 +21,20 @@ regression gate. CI uses existing fallback paths for optional model dependencies
 it does not download model weights or verify the full production LLM stack.
 The separate CI dependency set does not replace production `requirements.txt`.
 
+All four Python profiles are hash-locked for Python 3.12; see the
+[runtime guide](runtime-profiles.md). The `runtime` job builds the actual default
+Docker image and runs `scripts/smoke_runtime.py` with networking disabled, a
+read-only filesystem and temporary `/tmp` storage. It checks production imports,
+health, authentication and deterministic irrigation. It makes no provider calls
+and does not load local embedding or generation weights.
+
+The separate [manual evaluation workflow](../.github/workflows/evaluation.yml)
+installs the isolated evaluation lock and exercises the real DeepEval SDK using
+fake schema-driven judge responses. It receives no AWS credentials and makes
+zero model API calls. A passing SDK check establishes compatibility, not system
+quality or judge calibration. Paid evaluations remain an explicitly authorized
+local operation described in the [evaluation guide](../eval/README.md).
+
 JUnit results and evaluation reports are uploaded as the `ci-reports` artifact,
 including on failed checks when files were produced. Generated reports live in
 `.ci-reports/`, not the tracked evaluation baselines. The job also audits the CI
@@ -103,6 +117,6 @@ For direct script execution after activation, provide `REGISTRY`, `RELEASE_SHA`,
 optional worker and SSM parameter values match the workflow configuration.
 
 CI configuration does not enforce branch protection by itself. In GitHub branch
-rules, require the `test` and `terraform` status checks before merging to `main`.
+rules, require the `test`, `runtime` and `terraform` status checks before merging to `main`.
 
 [GitHub's Python CI guide](https://docs.github.com/en/actions/tutorials/build-and-test-code/python)

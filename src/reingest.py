@@ -24,6 +24,7 @@ from src.document_processing.semantic_chunker import SemanticChunker
 from src.embeddings.generator import EmbeddingGenerator
 from src.embeddings.vector_store import VectorStore
 from src.knowledge_graph.graph_builder import KnowledgeGraphBuilder
+from src.utils.index_manifest import MANIFEST_PATH, document_inventory, expected_manifest, write_manifest
 
 
 def clear_existing_data(confirm: bool = False) -> bool:
@@ -60,6 +61,7 @@ def clear_existing_data(confirm: bool = False) -> bool:
             print("Aborted.")
             return False
     
+    MANIFEST_PATH.unlink(missing_ok=True)
     # Clear directories
     for dir_path in dirs_to_clear:
         if dir_path.exists():
@@ -83,11 +85,15 @@ def run_semantic_ingestion():
     print("="*60 + "\n")
     
     start_time = datetime.now()
+    inventory = document_inventory(DOCUMENTS_DIR)
+    build_snapshot = expected_manifest(DOCUMENTS_DIR, pipeline="semantic")
     
     # Step 1: Semantic Chunking
     print("Step 1/4: Semantic Document Chunking...")
     chunker = SemanticChunker()
     chunks = chunker.process_all_documents(DOCUMENTS_DIR)
+    if not chunks or any(row["status"] != "indexed" for row in chunker.processing_report):
+        raise RuntimeError("Semantic parsing was incomplete; no new provenance can be published")
     
     print(f"  [OK] Created {len(chunks)} semantic chunks")
     
@@ -124,6 +130,9 @@ def run_semantic_ingestion():
             "content": chunk.content,  # Original text without injection
         })
     
+    if inventory != document_inventory(DOCUMENTS_DIR):
+        raise RuntimeError("Source documents changed during indexing")
+    MANIFEST_PATH.unlink(missing_ok=True)
     vector_store.add_documents(ids, embeddings, texts, metadatas)
     print(f"  [OK] Stored {len(ids)} documents in ChromaDB")
     
@@ -135,6 +144,10 @@ def run_semantic_ingestion():
         kg_builder.add_document(str(chunk.id), chunk.content, chunk.metadata)
     
     kg_builder.save()
+    if vector_store.count() != len(chunks):
+        raise RuntimeError("Stored chunk count does not match this semantic build")
+    write_manifest(documents_dir=DOCUMENTS_DIR, pipeline="semantic", build_snapshot=build_snapshot,
+                   extra={"source_inventory": inventory, "chunks": len(chunks)})
     
     kg_stats = kg_builder.get_statistics()
     print(f"  [OK] Knowledge Graph: {kg_stats.get('nodes', 0)} nodes, {kg_stats.get('edges', 0)} edges")

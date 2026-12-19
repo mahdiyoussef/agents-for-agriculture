@@ -3,7 +3,7 @@ Application - Evaluation Package
 
 Consolidated evaluation modules:
 - rag_eval: RAG Triad evaluation (Faithfulness, Relevancy)
-- agentic_eval: Agentic metrics (Step Efficiency, PPI Calibration)
+- agentic_eval: Agentic metrics (Step Efficiency, legacy affine heuristic)
 - chunking_eval: Chunking quality metrics
 """
 from .rag_eval import (

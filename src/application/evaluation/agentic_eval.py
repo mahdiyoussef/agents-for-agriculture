@@ -1,10 +1,7 @@
-"""
-Agentic Evaluation Module - ARES + DeepEval 2025 Framework
+"""Legacy judge/heuristic orchestration; optional semantic evaluation is separate.
 
-Implements advanced evaluation metrics for Agentic RAG systems:
-- Faithfulness: Ratio of claims grounded in context
-- Step Efficiency: Actual hops vs shortest path
-- PPI Calibration: Prediction-Powered Inference for LLM-as-Judge calibration
+The retained PPICalibrator is an affine heuristic, not aggregate PPI. Reports
+identify this explicitly. Judge outputs are not validated agronomic truth.
 """
 import json
 from dataclasses import dataclass, field, asdict
@@ -54,10 +51,12 @@ class AgenticMetrics:
     grounded_claims: int = 0
     claims: List[ClaimVerification] = field(default_factory=list)
     
-    # PPI Calibration
+    # Legacy affine score adjustment (public field names retained)
     raw_score: float = 0.0  # Before calibration
     calibrated_score: float = 0.0  # After PPI
-    ppi_adjustment: float = 0.0
+    ppi_adjustment: float = 0.0  # Legacy field name; not a PPI estimator.
+    calibration_method: str = "legacy_affine_heuristic"
+    ppi_validated: bool = False
     
     # Overall
     overall_score: float = 0.0
@@ -72,17 +71,17 @@ class AgenticMetrics:
         return (
             f"Faithfulness: {self.faithfulness:.2f} | "
             f"Step Efficiency: {self.step_efficiency:.2f} | "
-            f"Calibrated: {self.calibrated_score:.2f}"
+            f"Adjusted (legacy heuristic): {self.calibrated_score:.2f}"
         )
 
 
 @dataclass 
 class PPICalibrator:
-    """
-    Prediction-Powered Inference (PPI) Calibrator.
-    
-    Calibrates LLM-as-Judge scores against a human-verified baseline.
-    Uses statistical correction to reduce LLM judge bias.
+    """Legacy affine score adjustment, retained under its original public name.
+
+    This class does not implement aggregate prediction-powered inference and
+    its intervals are heuristic residual intervals, not validated per-answer
+    confidence. Use human-reviewed calibration before interpreting these scores.
     """
     human_scores: List[float] = field(default_factory=list)
     llm_scores: List[float] = field(default_factory=list)
@@ -99,14 +98,14 @@ class PPICalibrator:
         """
         Fit calibration parameters from human-verified baseline.
         
-        Expects ~50 samples for reliable calibration.
+        Fits an affine heuristic; no sample size establishes PPI validity here.
         
         Args:
             human_scores: Ground truth human judgments (0-1)
             llm_scores: Corresponding LLM judge scores (0-1)
         """
         if len(human_scores) < 5 or len(llm_scores) < 5:
-            logger.warning("PPI requires more samples for reliable calibration")
+            logger.warning("Legacy affine adjustment needs at least five pairs to fit")
             return
         
         self.human_scores = human_scores
@@ -124,11 +123,11 @@ class PPICalibrator:
         else:
             self.scale = 1.0
         
-        logger.info(f"PPI Calibration: bias={self.bias:.3f}, scale={self.scale:.3f}")
+        logger.info(f"Legacy affine adjustment: bias={self.bias:.3f}, scale={self.scale:.3f}")
     
     def calibrate(self, llm_score: float) -> float:
         """
-        Apply PPI calibration to an LLM score.
+        Apply the legacy affine adjustment to an LLM score (not PPI).
         
         Formula: calibrated = (llm_score - bias) * scale
         
@@ -158,7 +157,7 @@ class PPICalibrator:
         """
         Get confidence interval for calibrated score.
         
-        Uses PPI variance estimation.
+        Legacy residual heuristic only; no PPI validity guarantee.
         
         Args:
             llm_score: Raw LLM score
@@ -196,6 +195,7 @@ class PPICalibrator:
     def save(self, filepath: str):
         """Save calibration parameters."""
         data = {
+            "calibration_method": "legacy_affine_heuristic", "ppi_validated": False,
             "bias": self.bias,
             "scale": self.scale,
             "human_scores": self.human_scores,
@@ -213,9 +213,9 @@ class PPICalibrator:
             self.scale = data.get("scale", 1.0)
             self.human_scores = data.get("human_scores", [])
             self.llm_scores = data.get("llm_scores", [])
-            logger.info(f"Loaded PPI calibration from {filepath}")
+            logger.info(f"Loaded legacy affine adjustment from {filepath}")
         except Exception as e:
-            logger.warning(f"Failed to load PPI calibration: {e}")
+            logger.warning(f"Failed to load legacy affine adjustment: {e}")
 
 
 # ============================================================================
@@ -229,7 +229,7 @@ class AgenticEvaluator:
     Implements:
     1. RAG Triad (Faithfulness, Answer Relevancy, Context Relevancy)
     2. Step Efficiency metric
-    3. PPI Calibration for LLM-as-Judge scores
+    3. Optional legacy affine adjustment for LLM-as-Judge scores (not PPI)
     """
     
     def __init__(
@@ -242,7 +242,7 @@ class AgenticEvaluator:
         
         Args:
             llm_model: LLM model for evaluation
-            ppi_calibrator: Pre-fitted PPI calibrator
+            ppi_calibrator: Pre-fitted legacy affine adjustment
         """
         self.llm_model = llm_model or LLM_CONFIG.get("model", "gemma2:9b")
         self.ppi_calibrator = ppi_calibrator or PPICalibrator()
@@ -280,7 +280,7 @@ class AgenticEvaluator:
             hops_taken: Actual retrieval hops taken
             shortest_path: Theoretical shortest path
             entities_visited: Entities traversed during retrieval
-            apply_ppi: Apply PPI calibration
+            apply_ppi: Apply the legacy affine heuristic (public argument retained)
             
         Returns:
             AgenticMetrics with all scores
@@ -322,11 +322,12 @@ class AgenticEvaluator:
             metrics.step_efficiency * 0.1
         )
         
-        # 6. Apply PPI Calibration
+        # 6. Apply the optional legacy affine heuristic
         if apply_ppi:
             metrics.calibrated_score = self.ppi_calibrator.calibrate(metrics.raw_score)
             metrics.ppi_adjustment = metrics.calibrated_score - metrics.raw_score
         else:
+            metrics.calibration_method = "none"
             metrics.calibrated_score = metrics.raw_score
         
         # Overall score and verdict
@@ -573,9 +574,9 @@ Only output the number."""
         llm_scores: List[float]
     ):
         """
-        Fit PPI calibrator with human-verified baseline.
+        Fit the legacy affine adjustment using supplied score pairs.
         
-        Expects ~50 samples for reliable calibration.
+        This fitting procedure does not establish aggregate PPI validity.
         
         Args:
             human_scores: Ground truth human judgments (0-1)
@@ -622,7 +623,7 @@ def create_agentic_evaluator(ppi_filepath: str = None) -> AgenticEvaluator:
     Factory function to create an Agentic Evaluator.
     
     Args:
-        ppi_filepath: Path to saved PPI calibration parameters
+        ppi_filepath: Path to saved legacy affine parameters
         
     Returns:
         Configured AgenticEvaluator instance
@@ -673,9 +674,9 @@ def main():
         status = "[OK]" if claim.grounded else "[X]"
         print(f"  {status} {claim.claim[:60]}...")
     
-    # Test PPI Calibration
+    # Demonstrate the legacy affine heuristic
     print("\n" + "=" * 60)
-    print("Testing PPI Calibration...")
+    print("Testing legacy affine adjustment (not PPI)...")
     
     # Simulate human baseline
     human_scores = [0.7, 0.8, 0.6, 0.9, 0.5, 0.75, 0.85, 0.65, 0.7, 0.8]

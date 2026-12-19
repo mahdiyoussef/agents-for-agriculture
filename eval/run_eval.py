@@ -14,19 +14,24 @@ with --split test (reported once per milestone, never for tuning).
 import argparse
 import hashlib
 import json
+import math
 import pathlib
 import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from metrics import (  # noqa: E402
-    recall_at_k, mrr, ndcg_at_k, nugget_coverage, citation_stats,
+    METRICS_VERSION, recall_at_k, mrr, ndcg_at_k, nugget_coverage, citation_stats,
     language_fidelity, numeric_support, mean_ci, paired_diff_ci,
 )
 
 ROOT = pathlib.Path(__file__).parent.parent
 GOLD = ROOT / "src" / "evaluation_data"
 REPORTS = ROOT / "eval" / "reports"
+RUN_METRICS = (
+    "proxy_nugget_coverage", "proxy_lang_fidelity", "citation_precision", "citation_recall",
+    "numeric_supported_rate", "recall_at_5", "recall_at_10", "mrr", "ndcg_at_10",
+)
 
 
 def config_hash() -> str:
@@ -73,6 +78,7 @@ def cmd_static() -> dict:
         answerable += bool(it.get("answerable"))
     return {
         "kind": "static-baseline",
+        "metric_version": METRICS_VERSION,
         "config_hash": config_hash(),
         "corpus": corpus_inventory(),
         "gold": {"total": len(gold), "dev": len(dev), "test": len(test),
@@ -88,66 +94,162 @@ def cmd_static() -> dict:
 
 
 def score_run(run_path: pathlib.Path, split: str) -> dict:
-    gold = {g["id"]: g for g in json.loads((GOLD / f"{split}.json").read_text(encoding="utf-8"))}
+    """Score a complete run against known cases using versioned proxy metrics.
+
+    Missing measurements are null with explicit denominators. Invalid/failed
+    run entries are rejected instead of silently changing the scored population.
+    """
+    if split not in {"dev", "test"}:
+        raise ValueError("split must be dev or test")
+    gold_path = GOLD / f"{split}.json"
+    gold = {g["id"]: g for g in json.loads(gold_path.read_text(encoding="utf-8"))}
     run = json.loads(run_path.read_text(encoding="utf-8"))
+    if not isinstance(run, list) or not run:
+        raise ValueError("run must contain at least one evaluation record")
+    seen = set()
     per_item = []
+    judgments = []
     for entry in run:
-        g = gold.get(entry["id"])
-        if g is None:
-            continue
-        ans = entry.get("answer", "")
-        ret = entry.get("retrieved_ids", [])
-        ev = entry.get("evidence_texts", [])
-        rel = entry.get("relevant_ids", [])  # graded relevance optional
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            raise ValueError("each run record must have a string case ID")
+        case_id = entry["id"]
+        if case_id not in gold or case_id in seen:
+            raise ValueError(f"unknown or duplicate case ID: {case_id}")
+        seen.add(case_id)
+        if entry.get("status", "ok") != "ok" or not isinstance(entry.get("answer"), str):
+            raise ValueError(f"case {case_id} must have a successful answer record")
+        for key in ("retrieved_ids", "evidence_texts", "relevant_ids"):
+            value = entry.get(key, [])
+            if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                raise ValueError(f"{key} must be a list of strings")
         graded = entry.get("graded_relevance", {})
-        nug = nugget_coverage(ans, g.get("nuggets", []))
-        cite = citation_stats(ans, ret)
-        lang = language_fidelity(g["question"], ans, g.get("language", "en"))
-        num = numeric_support(ans, ev)
-        rec = {"id": entry["id"], "language": g.get("language"), "intent": g.get("intent"),
-               "answerable": g.get("answerable"), "proxy_nugget_coverage": nug,
-               "proxy_lang_fidelity": lang, **cite, **num,
-               "latency_ms": entry.get("latency_ms"),
-               "abstained": bool(entry.get("abstained", False))}
-        if rel or graded:
-            rec["recall_at_5"] = recall_at_k(ret, rel or list(graded), 5)
-            rec["recall_at_10"] = recall_at_k(ret, rel or list(graded), 10)
-            rec["mrr"] = mrr(ret, rel or list(graded))
-            if graded:
+        if (not isinstance(graded, dict)
+                or any(type(v) is not int or v < 0 for v in graded.values())):
+            raise ValueError("graded_relevance must map IDs to non-negative integer grades")
+        rel = entry.get("relevant_ids", [])
+        if any(doc_id in graded and graded[doc_id] == 0 for doc_id in rel):
+            raise ValueError("relevant_ids contradicts a zero relevance grade")
+        latency = entry.get("latency_ms")
+        if latency is not None and (type(latency) not in (int, float)
+                                    or not math.isfinite(latency) or latency < 0):
+            raise ValueError("latency_ms must be finite and non-negative")
+        if "abstained" in entry and type(entry["abstained"]) is not bool:
+            raise ValueError("abstained must be a boolean")
+        g = gold[case_id]
+        ans, ret = entry["answer"], entry.get("retrieved_ids", [])
+        relevant = sorted(set(rel) | {doc_id for doc_id, grade in graded.items() if grade > 0})
+        rec = {
+            "id": case_id, "language": g.get("language"), "intent": g.get("intent"),
+            "answerable": g.get("answerable"),
+            "proxy_nugget_coverage": nugget_coverage(ans, g["nuggets"]) if g.get("nuggets") else None,
+            "proxy_lang_fidelity": language_fidelity(g["question"], ans, g.get("language", "en")),
+            **citation_stats(ans, ret), **numeric_support(ans, entry.get("evidence_texts", [])),
+            "latency_ms": latency, "abstained": entry.get("abstained", False),
+            "recall_at_5": None, "recall_at_10": None, "mrr": None, "ndcg_at_10": None,
+            "retrieval_status": "not_applicable",
+        }
+        if g.get("answerable") and relevant:
+            rec.update(recall_at_5=recall_at_k(ret, relevant, 5),
+                       recall_at_10=recall_at_k(ret, relevant, 10), mrr=mrr(ret, relevant),
+                       retrieval_status="ok")
+            if any(graded.values()):
                 rec["ndcg_at_10"] = ndcg_at_k(ret, graded, 10)
         per_item.append(rec)
+        judgments.append({"id": case_id, "relevant_ids": sorted(set(rel)), "graded_relevance": graded})
+    per_item.sort(key=lambda item: item["id"])
 
-    def agg(key, where=lambda r: True):
-        return mean_ci([r[key] for r in per_item if key in r and r[key] is not None and where(r)])
+    def agg(key, where=lambda row: True):
+        population = [row for row in per_item if where(row)]
+        vals = [row[key] for row in population if row.get(key) is not None]
+        return {**mean_ci(vals), "n": len(vals), "n_total": len(population),
+                "status": "ok" if vals else "not_applicable"}
 
     report = {
-        "kind": "run-report", "split": split, "n_scored": len(per_item),
-        "overall": {
-            "proxy_nugget_coverage": agg("proxy_nugget_coverage"),
-            "proxy_lang_fidelity": agg("proxy_lang_fidelity"),
-            "citation_precision": agg("citation_precision"),
-            "citation_recall": agg("citation_recall"),
-            "numeric_supported_rate": agg("numeric_supported_rate"),
+        "kind": "run-report", "metric_version": METRICS_VERSION, "split": split,
+        "n_scored": len(per_item), "case_ids": [row["id"] for row in per_item],
+        "provenance": {
+            "run_sha256": hashlib.sha256(run_path.read_bytes()).hexdigest(),
+            "dataset_sha256": hashlib.sha256(gold_path.read_bytes()).hexdigest(),
+            "judgments_sha256": hashlib.sha256(json.dumps(
+                sorted(judgments, key=lambda row: row["id"]), sort_keys=True,
+            ).encode()).hexdigest(),
         },
-        "slices": {},
+        "metric_case_ids": {key: [row["id"] for row in per_item if row.get(key) is not None] for key in RUN_METRICS},
+        "overall": {key: agg(key) for key in RUN_METRICS}, "slices": {},
     }
     for dim in ("language", "intent"):
-        for val in sorted({r[dim] for r in per_item}):
+        for val in sorted({row[dim] for row in per_item}, key=str):
             report["slices"][f"{dim}={val}"] = {
-                "n": sum(1 for r in per_item if r[dim] == val),
-                "proxy_nugget_coverage": agg("proxy_nugget_coverage", lambda r, v=val: r[dim] == v),
+                "n": sum(1 for row in per_item if row[dim] == val),
+                "proxy_nugget_coverage": agg("proxy_nugget_coverage", lambda row, v=val: row[dim] == v),
             }
-    if any("recall_at_5" in r for r in per_item):
-        report["overall"]["recall_at_5"] = agg("recall_at_5")
-        report["overall"]["recall_at_10"] = agg("recall_at_10")
-        report["overall"]["mrr"] = agg("mrr")
-    lats = [r["latency_ms"] for r in per_item if r["latency_ms"] is not None]
+    lats = sorted(row["latency_ms"] for row in per_item if row["latency_ms"] is not None)
     if lats:
-        lats_sorted = sorted(lats)
-        report["efficiency"] = {"n": len(lats_sorted),
-                                "p50_ms": lats_sorted[len(lats_sorted) // 2],
-                                "p95_ms": lats_sorted[int(0.95 * (len(lats_sorted) - 1))]}
+        report["efficiency"] = {"n": len(lats), "p50_ms": lats[len(lats) // 2],
+                                "p95_ms": lats[int(0.95 * (len(lats) - 1))]}
     return {"report": report, "per_item": per_item}
+
+
+def compare_reports(current: dict, baseline: dict, tolerance: float = 0.02) -> list[str]:
+    """Return gate failures; incompatible or incomplete measurements fail closed."""
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("gate tolerance must be finite and non-negative")
+    failures = []
+    if any(not isinstance(report, dict) or report.get("kind") != "run-report" or report.get("metric_version") != METRICS_VERSION
+           for report in (current, baseline)):
+        return ["baseline/current must be run reports using metric version " + METRICS_VERSION]
+    for report in (current, baseline):
+        ids = report.get("case_ids", [])
+        if (not isinstance(ids, list) or any(not isinstance(case_id, str) for case_id in ids)
+                or not ids or len(ids) != report.get("n_scored") or len(set(ids)) != len(ids)
+                or not isinstance(report.get("provenance"), dict)
+                or not isinstance(report.get("metric_case_ids"), dict)
+                or set(report["metric_case_ids"]) != set(RUN_METRICS)):
+            return ["evaluation population/provenance is missing or incomplete"]
+        for metric_ids in report["metric_case_ids"].values():
+            if (not isinstance(metric_ids, list) or any(not isinstance(case_id, str) for case_id in metric_ids)
+                    or len(metric_ids) != len(set(metric_ids))
+                    or not set(metric_ids).issubset(ids)):
+                return ["metric case populations must be unique subsets of the run cases"]
+    for key in ("split", "case_ids", "metric_case_ids"):
+        if current.get(key) != baseline.get(key):
+            failures.append(f"incompatible {key}")
+    for key in ("dataset_sha256", "judgments_sha256"):
+        if not current["provenance"].get(key) or current["provenance"].get(key) != baseline["provenance"].get(key):
+            failures.append(f"incompatible {key}")
+    if failures:
+        return failures
+    metrics = baseline.get("overall", {})
+    if (not isinstance(metrics, dict) or set(metrics) != set(RUN_METRICS)
+            or not isinstance(current.get("overall"), dict) or set(current["overall"]) != set(RUN_METRICS)):
+        return ["metric populations must match"]
+    measured = 0
+    for key, before in metrics.items():
+        previous_failures = len(failures)
+        after = current["overall"][key]
+        expected_n = len(current["metric_case_ids"].get(key, []))
+        for value in (before, after):
+            if (not isinstance(value, dict) or value.get("n") != expected_n
+                    or value.get("n_total") != current["n_scored"]):
+                failures.append(f"incomplete metric: {key}")
+                break
+            if expected_n == 0:
+                if value.get("status") != "not_applicable" or any(value.get(stat) is not None for stat in ("mean", "lo", "hi")):
+                    failures.append(f"invalid inapplicable metric: {key}")
+            elif value.get("status") != "ok" or any(
+                type(value.get(stat)) not in (int, float) or not math.isfinite(value[stat])
+                for stat in ("mean", "lo", "hi")
+            ):
+                failures.append(f"unmeasured or failed metric: {key}")
+            elif not (0 <= value["mean"] <= 1 and 0 <= value["lo"] <= value["hi"] <= 1):
+                failures.append(f"invalid metric interval/score: {key}")
+        if len(failures) == previous_failures and expected_n:
+            measured += 1
+            if after["mean"] < before["mean"] - tolerance:
+                failures.append(f"{key} {after['mean']:.3f} < baseline {before['mean']:.3f} - tolerance")
+    if not measured:
+        failures.append("no measured metrics to compare")
+    return failures
 
 
 def to_markdown(obj: dict) -> str:
@@ -161,13 +263,21 @@ def to_markdown(obj: dict) -> str:
                   "", "## Coverage gaps"] + [f"- {g}" for g in obj["coverage_gaps"]]
     else:
         r = obj["report"]
+        lines.append(f"metric_version: `{r.get('metric_version', 'legacy')}`")
         lines.append(f"split: `{r['split']}`, scored: {r['n_scored']}")
         for k, v in r["overall"].items():
-            lines.append(f"- {k}: {v['mean']:.3f} [{v['lo']:.3f}, {v['hi']:.3f}]")
+            if v["mean"] is None:
+                lines.append(f"- {k}: N/A (n=0/{v.get('n_total', r['n_scored'])})")
+            else:
+                lines.append(f"- {k}: {v['mean']:.3f} [{v['lo']:.3f}, {v['hi']:.3f}] "
+                             f"(n={v.get('n', r['n_scored'])}/{v.get('n_total', r['n_scored'])})")
         lines.append("\n## Slices")
         for k, v in r["slices"].items():
             m = v["proxy_nugget_coverage"]
-            lines.append(f"- {k} (n={v['n']}): nugget {m['mean']:.3f} [{m['lo']:.3f}, {m['hi']:.3f}]")
+            if m["mean"] is None:
+                lines.append(f"- {k} (n={v['n']}): nugget N/A")
+            else:
+                lines.append(f"- {k} (n={v['n']}): nugget {m['mean']:.3f} [{m['lo']:.3f}, {m['hi']:.3f}]")
     return "\n".join(lines) + "\n"
 
 
@@ -182,6 +292,10 @@ def main():
     ap.add_argument("--output-dir", type=pathlib.Path, default=REPORTS,
                     help="directory for generated reports (default: eval/reports)")
     args = ap.parse_args()
+    if args.gate and (not args.run or args.static):
+        ap.error("--gate requires --run and cannot be used with --static")
+    if args.run and args.static:
+        ap.error("choose either --static or --run")
     reports = args.output_dir
     reports.mkdir(parents=True, exist_ok=True)
 
@@ -202,15 +316,10 @@ def main():
         print(to_markdown(obj))
         if args.gate:
             base = json.loads(pathlib.Path(args.gate).read_text(encoding="utf-8"))
-            base_rep = base.get("report", base)
-            cur = obj["report"]["overall"]
-            failed = False
-            for k, v in cur.items():
-                b = (base_rep.get("overall", base_rep) or {}).get(k)
-                if isinstance(b, dict) and v["mean"] < b["mean"] - args.tol:
-                    print(f"GATE FAIL: {k} {v['mean']:.3f} < baseline {b['mean']:.3f} - tol")
-                    failed = True
-            raise SystemExit(1 if failed else 0)
+            failures = compare_reports(obj["report"], base.get("report", base), args.tol)
+            for failure in failures:
+                print(f"GATE FAIL: {failure}")
+            raise SystemExit(1 if failures else 0)
         return
 
     ap.print_help()

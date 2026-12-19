@@ -103,10 +103,12 @@ class AgenticMetrics:
     grounded_claims: int = 0
     claims: List[ClaimVerification] = field(default_factory=list)
     
-    # PPI Calibration
+    # Legacy affine score adjustment (public field names retained)
     raw_score: float = 0.0
     calibrated_score: float = 0.0
-    ppi_adjustment: float = 0.0
+    ppi_adjustment: float = 0.0  # Legacy field name; not a PPI estimator.
+    calibration_method: str = "legacy_affine_heuristic"
+    ppi_validated: bool = False
     
     # Overall
     overall_score: float = 0.0
@@ -121,5 +123,5 @@ class AgenticMetrics:
         return (
             f"Faithfulness: {self.faithfulness:.2f} | "
             f"Step Efficiency: {self.step_efficiency:.2f} | "
-            f"Calibrated: {self.calibrated_score:.2f}"
+            f"Adjusted (legacy heuristic): {self.calibrated_score:.2f}"
         )

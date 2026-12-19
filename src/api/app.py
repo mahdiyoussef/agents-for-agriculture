@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 import logging
+import asyncio
+from dataclasses import asdict
 import os
 import time
 from contextlib import asynccontextmanager
@@ -12,6 +14,10 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse, Response
 import httpx
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
+from src.core.entities.evidence import QueryContext
+from src.infrastructure.query_runtime import build_query_service
+from src.utils.tracing import current_trace_id, span, trace_scope
 
 from .auth import build_current_user, issue_token, verify_password
 from src.agents.agriculture import AgentMemoryStore, AgentRequest, build_default_registry
@@ -28,21 +34,26 @@ from .models import (
     TokenRequest,
     TokenResponse,
 )
-from .providers import BedrockProvider, LocalProvider
 from .settings import APISettings
 from .web_search import WebSearchAgent
 
 
-def create_app(settings: APISettings | None = None, validate_settings: bool = True) -> FastAPI:
+def create_app(settings: APISettings | None = None, validate_settings: bool = True, *, query_service=None) -> FastAPI:
     """Create a configured API instance; dependency injection keeps tests isolated."""
     settings = settings or APISettings()
+    query_service = query_service or build_query_service(settings)
+    query_slots = asyncio.Semaphore(settings.query_max_inflight)
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if validate_settings:
             settings.validate()
-        yield
+        try:
+            yield
+        finally:
+            await run_in_threadpool(query_service.close)
 
     app = FastAPI(title=settings.api_title, version=settings.api_version, lifespan=lifespan)
+    app.state.query_service = query_service
     agent_registry = build_default_registry()
     memory_store = AgentMemoryStore(
         settings.agent_memory_db,
@@ -54,17 +65,21 @@ def create_app(settings: APISettings | None = None, validate_settings: bool = Tr
 
     @app.middleware("http")
     async def request_controls(request, call_next):
-        client = request.client.host if request.client else "unknown"
-        now = time.monotonic()
-        window = request_windows[client]
-        while window and now - window[0] >= 60:
-            window.popleft()
-        if len(window) >= settings.rate_limit_per_minute:
-            return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
-        window.append(now)
-        response = await call_next(request)
-        audit_logger.info("%s %s %s", request.method, request.url.path, response.status_code)
-        return response
+        with trace_scope() as trace_id, span("http.request", {"method": request.method}) as request_span:
+            client = request.client.host if request.client else "unknown"
+            now = time.monotonic()
+            window = request_windows[client]
+            while window and now - window[0] >= 60:
+                window.popleft()
+            if len(window) >= settings.rate_limit_per_minute:
+                response = JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
+            else:
+                window.append(now)
+                response = await call_next(request)
+            request_span.set("http_status", response.status_code)
+            response.headers["X-Request-ID"] = trace_id
+            audit_logger.info("%s %s", request.method, response.status_code)
+            return response
     if settings.allowed_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -181,23 +196,30 @@ def create_app(settings: APISettings | None = None, validate_settings: bool = Tr
                 provider="agriculture-agent",
                 model=result.agent_name,
                 sources=[item.source for item in result.evidence],
+                trace_id=current_trace_id(),
             )
-        if settings.provider == "bedrock":
-            provider = BedrockProvider(
-                settings.bedrock_region,
-                settings.bedrock_model_id,
-                settings.request_timeout_seconds,
-                settings.bedrock_guardrail_id,
-                settings.bedrock_guardrail_version,
-            )
-            result = provider.generate(question)
-        else:
-            try:
-                from src.main import PrecisionAgricultureRAG
-                result = LocalProvider(PrecisionAgricultureRAG()).generate(question)
-            except Exception as exc:
-                raise HTTPException(status_code=503, detail="Local RAG provider unavailable") from exc
-        return QueryResponse(answer=redact_secrets(result.answer), provider=result.provider, model=result.model)
+        context = QueryContext(str(user.get("sub", "authenticated-user")),
+                               current_trace_id(), request.top_k, request.mode)
+        # Retain default managed-provider direct inference; explicit rag mode
+        # supplies the same public evidence pipeline to either generator.
+        if request.mode == "default" and settings.provider == "bedrock":
+            context = QueryContext(context.user_id, context.request_id, context.top_k, "direct")
+        try:
+            await asyncio.wait_for(query_slots.acquire(), timeout=settings.request_timeout_seconds)
+        except TimeoutError as exc:
+            raise HTTPException(503, "Query capacity is temporarily exhausted") from exc
+        try:
+            result = await run_in_threadpool(query_service.run, question, context)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, "Query provider unavailable") from exc
+        finally:
+            query_slots.release()
+        return QueryResponse(answer=redact_secrets(result.answer), provider=result.provider,
+            model=result.model, sources=[redact_secrets(source) for source in result.sources],
+            evidence=[{**asdict(item), "text": redact_secrets(item.text)} for item in result.evidence],
+            status=result.status, warnings=result.warnings, trace_id=context.request_id)
 
     @app.post("/web/search")
     async def web_search(request: SearchRequest, user: dict = bearer_dependency) -> dict:

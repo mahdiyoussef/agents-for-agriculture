@@ -1,0 +1,5 @@
+# Isolated judge SDK environment; do not install in the production image.
+-r runtime.in
+deepeval>=4,<5
+ragas>=0.3,<1
+pytest>=8.3,<10

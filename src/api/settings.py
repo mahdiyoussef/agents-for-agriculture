@@ -48,6 +48,8 @@ class APISettings:
     agent_memory_db: str = os.getenv("AGENT_MEMORY_DB", "data/agent-memory.sqlite3")
     agent_memory_max_entries: int = int(os.getenv("AGENT_MEMORY_MAX_ENTRIES", "20"))
     agent_memory_retention_days: int = int(os.getenv("AGENT_MEMORY_RETENTION_DAYS", "90"))
+    query_prompt_budget: int = int(os.getenv("QUERY_PROMPT_BUDGET", "3072"))
+    query_max_inflight: int = int(os.getenv("QUERY_MAX_INFLIGHT", "4"))
 
     def validate(self) -> None:
         """Reject insecure production configuration before serving traffic."""
@@ -61,5 +63,9 @@ class APISettings:
             raise ValueError("API_AUTH_MODE must be local or oidc")
         if self.provider == "bedrock" and not self.bedrock_region:
             raise ValueError("AWS_REGION is required for the Bedrock provider")
+        if self.provider not in {"local", "bedrock"}:
+            raise ValueError("RAG_PROVIDER must be local or bedrock")
+        if self.query_prompt_budget < 256 or self.query_max_inflight < 1:
+            raise ValueError("Query budget/concurrency must be positive (budget >=256)")
         if self.agent_memory_max_entries < 1 or self.agent_memory_retention_days < 1:
             raise ValueError("Agent memory limits must be positive")

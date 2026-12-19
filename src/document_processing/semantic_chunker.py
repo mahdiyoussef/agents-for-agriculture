@@ -1653,22 +1653,20 @@ class SemanticChunker:
         """Process all PDFs and Markdown files in directory."""
         all_chunks = []
         
-        # Find PDF files
-        pdf_files = list(documents_dir.rglob("*.pdf"))
-        logger.info(f"Found {len(pdf_files)} PDF files")
-        
-        # Find Markdown files
-        md_files = list(documents_dir.rglob("*.md"))
-        logger.info(f"Found {len(md_files)} Markdown files")
-        
-        # Combine all document files
-        all_files = pdf_files + md_files
-        logger.info(f"Total documents to process: {len(all_files)}")
-        
+        all_files = sorted(path for path in documents_dir.rglob("*")
+                           if path.is_file() and path.suffix.lower() in {".pdf", ".md"})
+        self.processing_report = []
         for doc_path in tqdm(all_files, desc="Semantic Chunking"):
-            chunks = self.process_document(doc_path)
+            try:
+                chunks = self.process_document(doc_path)
+                status = "indexed" if chunks else "empty_or_failed"
+            except Exception as exc:
+                chunks, status = [], "failed"
+                logger.warning("Source failed to parse: %s", type(exc).__name__)
+            self.processing_report.append({"path": doc_path.relative_to(documents_dir).as_posix(),
+                                           "status": status, "chunks": len(chunks)})
             all_chunks.extend(chunks)
-        
+
         logger.info(f"Total semantic chunks: {len(all_chunks)}")
         
         if save_output:

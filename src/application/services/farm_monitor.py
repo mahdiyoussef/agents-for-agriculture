@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from src.utils.tracing import span
+
 import io
 import json
 import logging
@@ -629,6 +631,7 @@ class FieldMonitorTools:
             logger.info("Agronomy retrieval unavailable (%s)", type(exc).__name__)
             return []
 
+    @span("field.tool")
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "get_field_summary":
             return self.get_field_summary(arguments.get("start"), arguments.get("end"))

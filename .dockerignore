@@ -1,0 +1,15 @@
+.git
+.venv*
+venv
+rag_env
+data
+logs
+.ci-reports
+.pytest_cache
+**/__pycache__
+.env
+.env.*
+!.env.example
+.aws
+.codex
+.agents

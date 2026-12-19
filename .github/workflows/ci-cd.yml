@@ -35,7 +35,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-ci.txt
+          cache-dependency-path: |
+            requirements-ci.txt
+            requirements/ci.lock
       - name: Install regression dependencies
         run: python -m pip install -r requirements-ci.txt
       - name: Check PostgreSQL integration is available
@@ -60,6 +62,18 @@ jobs:
         run: |
           python -m pip install pip-audit
           python -m pip_audit -r requirements-ci.txt
+
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the locked production API and worker image
+        run: docker build -t agriculture-runtime:ci .
+      - name: Smoke test without network or writable application files
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp
+          --entrypoint python agriculture-runtime:ci scripts/smoke_runtime.py
 
   terraform:
     runs-on: ubuntu-latest

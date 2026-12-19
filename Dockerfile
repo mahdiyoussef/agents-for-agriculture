@@ -4,19 +4,28 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     API_REQUIRE_AUTH=true \
     RAG_PROVIDER=bedrock \
+    RAG_DATA_DIR=/var/lib/agriculture-rag \
+    RAG_LOG_DIR=/tmp/agriculture-rag/logs \
+    GA_RAG_TRACE_DIR=/tmp/agriculture-rag/traces \
     AGENT_MEMORY_DB=/var/lib/agriculture-rag/agent-memory.sqlite3
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements ./requirements
+ARG RUNTIME_PROFILE=runtime
+RUN case "$RUNTIME_PROFILE" in runtime|local) ;; *) exit 2 ;; esac && \
+    pip install --no-cache-dir --require-hashes -r "requirements/$RUNTIME_PROFILE.lock"
 
-COPY src ./src
-COPY eval ./eval
-COPY documents ./documents
+RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 libgomp1 && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --uid 10001 appuser && \
+    mkdir -p /var/lib/agriculture-rag && chown appuser:appuser /var/lib/agriculture-rag
+
+COPY --chown=appuser:appuser src ./src
+COPY --chown=appuser:appuser eval ./eval
+COPY scripts/smoke_runtime.py ./scripts/smoke_runtime.py
+COPY --chown=appuser:appuser documents ./documents
 COPY .env.example .
 
-RUN useradd --create-home --uid 10001 appuser && chown -R appuser:appuser /app
-RUN mkdir -p /var/lib/agriculture-rag && chown -R appuser:appuser /var/lib/agriculture-rag
 USER appuser
 
 VOLUME ["/var/lib/agriculture-rag"]

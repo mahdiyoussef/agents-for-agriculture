@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from abc import ABC, abstractmethod
 
+from src.utils.evaluation_results import measure_metric
+
 try:
     from langchain_community.llms import Ollama
 except ImportError:  # pragma: no cover - optional dependency in test env
@@ -599,14 +601,11 @@ def create_deepeval_evaluator():
                     ('context_precision', self.precision),
                     ('context_recall', self.recall)
                 ]:
-                    try:
-                        metric.measure(test_case)
-                        results[name] = {
-                            'score': metric.score,
-                            'reason': metric.reason
-                        }
-                    except Exception as e:
-                        results[name] = {'score': 0.5, 'reason': str(e)}
+                    results[name] = measure_metric(
+                        metric, test_case,
+                        requires_reference=name in {"context_precision", "context_recall"},
+                        has_reference=bool(expected and expected.strip()),
+                    )
                 
                 return results
         

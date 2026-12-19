@@ -131,7 +131,8 @@ class PrecisionAgricultureRAG:
         top_k: int = 5,
         use_reranking: bool = True,
         use_query_enhancement: bool = True,
-        use_kg_context: bool = True
+        use_kg_context: bool = True,
+        *, use_memory: bool = True,
     ) -> dict:
         """
         Query the RAG system.
@@ -162,7 +163,7 @@ class PrecisionAgricultureRAG:
                 "evidence_strength": "low",
             }
 
-        logger.info(f"Processing query: {question[:50]}...")
+        logger.info("Processing query (%d characters)", len(question))
 
         # Smart query routing - get optimal strategy based on intent
         with span("route", {"question_chars": len(question)}) as s:
@@ -171,7 +172,7 @@ class PrecisionAgricultureRAG:
             s.set("routing_confidence", round(routing_confidence, 3))
         
         # Adjust parameters based on strategy
-        effective_top_k = strategy.top_k if strategy.top_k else top_k
+        effective_top_k = top_k
         use_query_enhancement = use_query_enhancement and strategy.use_query_expansion
         use_kg_context = use_kg_context and strategy.use_graph
         
@@ -226,7 +227,7 @@ class PrecisionAgricultureRAG:
             question=question,
             documents=documents,
             knowledge_graph_context=kg_context,
-            use_memory=True
+            use_memory=use_memory
         )
         # Store last retrieved docs for evaluation
         self._last_documents = documents

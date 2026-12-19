@@ -1,6 +1,6 @@
 """Public API request and response models."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +19,7 @@ class TokenResponse(BaseModel):
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     top_k: int = Field(default=5, ge=1, le=20)
+    mode: Literal["default", "rag", "direct"] = "default"
     use_agent: bool = False
     agent_name: str | None = Field(default=None, max_length=64)
 
@@ -28,6 +29,10 @@ class QueryResponse(BaseModel):
     provider: str
     model: str
     sources: list[str] = Field(default_factory=list)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    status: str = "answered"
+    warnings: list[str] = Field(default_factory=list)
+    trace_id: str | None = None
 
 
 class AgentRunRequest(BaseModel):

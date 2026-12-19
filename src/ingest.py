@@ -1,124 +1,79 @@
-"""
-Document Ingestion Pipeline
-- Process all PDFs
-- Generate embeddings
-- Store in vector database
-- Build knowledge graph
-"""
-import sys
-import time
+"""Canonical PDF/Markdown ingestion with explicit inventory and provenance."""
+
+import argparse
+import json
 from pathlib import Path
+import sys
 
-# Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from src.config.config import DOCUMENTS_DIR, logger
-from src.document_processing.processor import DocumentProcessor
-from src.embeddings.generator import EmbeddingGenerator
-from src.embeddings.vector_store import VectorStore
-from src.knowledge_graph.graph_builder import KnowledgeGraphBuilder
+from src.utils.index_manifest import MANIFEST_PATH, document_inventory, expected_manifest, write_manifest
 
 
-def ingest_documents(reset_store: bool = False):
+def ingest_documents(reset_store: bool = False, *, documents_dir: Path | None = None,
+                     dry_run: bool = False):
+    """Build a complete index; existing indexes require an explicit reset.
+
+    Dry runs need no model libraries and mutate no index. Parsing exclusions fail
+    the build rather than publishing a manifest for documents that were skipped.
     """
-    Run the complete document ingestion pipeline.
-    
-    Args:
-        reset_store: If True, reset vector store before ingestion
-    """
-    start_time = time.time()
-    
-    print("="*60)
-    print("DOCUMENT INGESTION PIPELINE")
-    print("="*60)
-    
-    # Step 1: Process documents
-    print("\n[1/4] Processing PDF documents...")
-    processor = DocumentProcessor()
-    chunks = processor.process_all_documents(save_chunks=True)
-    
-    if not chunks:
-        print("ERROR: No chunks created. Check if PDFs exist in documents folder.")
-        return
-    
-    print(f"  [OK] Created {len(chunks)} chunks from {len(set(c.source for c in chunks))} documents")
-    
-    # Step 2: Generate embeddings
-    print("\n[2/4] Generating embeddings...")
-    embedding_generator = EmbeddingGenerator()
-    
-    texts = [chunk.text for chunk in chunks]
-    embeddings = embedding_generator.generate_embeddings(texts, show_progress=True)
-    embedding_generator.finalize()
-    
-    print(f"  [OK] Generated embeddings with shape {embeddings.shape}")
-    
-    # Step 3: Store in vector database
-    print("\n[3/4] Storing in ChromaDB...")
-    vector_store = VectorStore()
-    
+    from src.config.config import DOCUMENTS_DIR
+    root = Path(documents_dir or DOCUMENTS_DIR).resolve()
+    inventory = document_inventory(root)
+    if dry_run:
+        report = {"kind": "ingest-inventory", "documents": inventory, "count": len(inventory)}
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return report
+    if not inventory:
+        raise ValueError("No PDF or Markdown source documents were found")
+    build_snapshot = expected_manifest(root)
+    from src.document_processing.processor import DocumentProcessor
+    from src.embeddings.generator import EmbeddingGenerator
+    from src.embeddings.vector_store import VectorStore
+    from src.knowledge_graph.graph_builder import KnowledgeGraphBuilder
+
+    processor = DocumentProcessor(root)
+    chunks = processor.process_all_documents(save_chunks=False)
+    if not chunks or any(row["status"] != "indexed" for row in processor.processing_report):
+        raise RuntimeError("Source parsing was incomplete; inspect the sources before rebuilding")
+    store = VectorStore()
+    if store.count() and not reset_store:
+        raise RuntimeError("An index already exists. Use --reset for a complete rebuild")
+    embedder = EmbeddingGenerator()
+    embeddings = embedder.generate_embeddings([chunk.text for chunk in chunks], show_progress=True)
+    embedder.finalize()
+    # Detect source edits during the build; never publish mixed-snapshot evidence.
+    if inventory != document_inventory(root):
+        raise RuntimeError("Source documents changed during indexing")
+    MANIFEST_PATH.unlink(missing_ok=True)
     if reset_store:
-        print("  Resetting vector store...")
-        vector_store.reset()
-    
-    # Prepare data
-    ids = [chunk.chunk_id for chunk in chunks]
-    documents = [chunk.text for chunk in chunks]
+        store.reset()
     metadatas = [chunk.to_dict() for chunk in chunks]
-    
-    # Remove 'text' from metadata to avoid duplication
-    for meta in metadatas:
-        meta.pop('text', None)
-    
-    vector_store.add_documents(
-        ids=ids,
-        embeddings=embeddings,
-        documents=documents,
-        metadatas=metadatas
-    )
-    
-    print(f"  [OK] Vector store contains {vector_store.count()} documents")
-    
-    # Step 4: Build knowledge graph
-    print("\n[4/4] Building knowledge graph...")
-    kg_builder = KnowledgeGraphBuilder()
-    
-    chunk_dicts = [
-        {"chunk_id": c.chunk_id, "text": c.text, "metadata": c.to_dict()}
-        for c in chunks
-    ]
-    kg_builder.build_from_chunks(chunk_dicts)
-    kg_builder.save()
-    
-    stats = kg_builder.get_statistics()
-    print(f"  [OK] Knowledge graph: {stats['num_nodes']} nodes, {stats['num_edges']} edges")
-    
-    # Summary
-    elapsed = time.time() - start_time
-    print("\n" + "="*60)
-    print("INGESTION COMPLETE!")
-    print("="*60)
-    print(f"  Documents processed: {len(set(c.source for c in chunks))}")
-    print(f"  Chunks created: {len(chunks)}")
-    print(f"  Vector store size: {vector_store.count()}")
-    print(f"  Knowledge graph nodes: {stats['num_nodes']}")
-    print(f"  Time elapsed: {elapsed:.1f} seconds")
-    print("="*60)
+    for metadata in metadatas:
+        metadata.pop("text", None)
+    store.add_documents(ids=[chunk.chunk_id for chunk in chunks], embeddings=embeddings,
+                        documents=[chunk.text for chunk in chunks], metadatas=metadatas)
+    if store.count() != len(chunks):
+        raise RuntimeError("Stored chunk count does not match the source build")
+    graph = KnowledgeGraphBuilder()
+    graph.build_from_chunks([{"chunk_id": c.chunk_id, "text": c.text, "metadata": c.to_dict()} for c in chunks])
+    graph.save()
+    processor.processed_chunks = chunks
+    processor.save_chunks()
+    manifest = write_manifest(documents_dir=root, build_snapshot=build_snapshot,
+                              extra={"source_inventory": inventory, "chunks": len(chunks)})
+    return {"kind": "ingest-build", "documents": len(inventory), "chunks": len(chunks), "manifest": manifest}
 
 
 def main():
-    """Entry point for ingestion."""
-    import argparse
-    
-    parser = argparse.ArgumentParser(description="Document Ingestion Pipeline")
-    parser.add_argument(
-        "--reset",
-        action="store_true",
-        help="Reset vector store before ingestion"
-    )
+    """Retain the legacy ingestion entry point and add a non-mutating inventory mode."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reset", action="store_true", help="Replace an existing index")
+    parser.add_argument("--documents", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    
-    ingest_documents(reset_store=args.reset)
+    report = ingest_documents(args.reset, documents_dir=args.documents, dry_run=args.dry_run)
+    if not args.dry_run:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

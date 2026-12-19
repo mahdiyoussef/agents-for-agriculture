@@ -33,7 +33,10 @@ class AgentRegistry:
             raise KeyError(f"Unknown agriculture agent: {name}") from exc
 
     def run(self, name: str, request: AgentRequest) -> AgentResponse:
-        return self.get(name).run(request)
+        from src.utils.tracing import span
+        agent = self.get(name)
+        with span("agriculture.agent"):
+            return agent.run(request)
 
 
 def build_default_registry() -> AgentRegistry:

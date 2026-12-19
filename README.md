@@ -35,7 +35,7 @@ Three execution paths share the API: agriculture specialists, local knowledge re
 
 [![Application architecture: authenticated API, agriculture agents, local RAG, and satellite monitoring](docs/architecture/application-architecture.png)](docs/architecture/application-architecture.svg)
 
-The model provider determines the `/query` path. `local` uses the document retrieval pipeline and Ollama; `bedrock` sends the question to Bedrock Converse. The Bedrock `/query` path does not automatically retrieve the local document corpus. Field chat has its own tools for measured satellite evidence and optional agronomy retrieval.
+By default, `/query` uses the existing local document pipeline with Ollama, or direct Bedrock Converse inference when `RAG_PROVIDER=bedrock`. Set `mode: "rag"` to use the shared public-document retrieval and evidence packer with either generator. It returns the selected evidence, sources, status and request ID. Field chat has its own tools for measured satellite evidence and optional agronomy retrieval.
 
 ### AWS deployment
 
@@ -50,6 +50,8 @@ Click either diagram for the scalable SVG. Service logos come from the official 
 ## Get started
 
 Use **Python 3.12** for the checked-in dependency versions. Ollama is needed for local RAG; deterministic specialist endpoints can run without a local model.
+
+The [runtime guide](docs/runtime-profiles.md) describes isolated, hash-locked profiles for the API/worker, local RAG, CI and evaluation. The default Docker image uses the API/worker profile; building a local RAG image requires `--build-arg RUNTIME_PROFILE=local` and separate model/index artifacts.
 
 ### 1. Install
 
@@ -265,7 +267,10 @@ Use type hints and public-function docstrings. Add focused regression coverage w
 
 | Guide | Contents |
 | --- | --- |
+| [Product backlog](docs/product-backlog.md) | Prioritized stories, dependencies, acceptance criteria, and implementation progress. |
+| [Architecture and evaluation roadmap](docs/architecture-and-evaluation-roadmap.md) | Research-backed implementation plan, DeepEval/judge calibration, experiments, budget, and portfolio evidence. |
 | [Continuous integration](docs/ci.md) | GitHub Actions checks, local CI, reports, and deployment controls. |
+| [Runtime and evidence guide](docs/runtime-profiles.md) | Locked profiles, shared query modes, model lifecycle, ingestion provenance and real-model smoke checks. |
 | [AWS deployment](infra/terraform/README.md) | Infrastructure, SSM secrets, CI/CD, RDS, and migration. |
 | [Satellite pilot plan](docs/farm-satellite-monitoring-plan.md) | Agronomic validation, geospatial quality, release criteria, and roadmap. |
 | [Evaluation harness](eval/README.md) | Run format, proxy metrics, statistical intervals, and judge policy. |
